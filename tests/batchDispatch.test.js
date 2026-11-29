@@ -6,6 +6,7 @@ import { LarkApiError } from '../lib/lark/client.js';
 import { handleDispatchEvent, batchDispatchFingerprint, redactLarkApiMessage } from '../lib/dispatch/dispatch-service.js';
 import { validateBatchDispatchValue } from '../lib/lark/card-actions.js';
 import { createMemoryBatchStore } from '../lib/dispatch/memory-batch-store.js';
+import { AD_DISPATCH_CHAT_ID, BESS_AD_ADDITIONAL_CHAT_ID } from '../lib/dispatch/ingest.js';
 
 const silentLogger = { info() {} };
 
@@ -688,6 +689,99 @@ test('话题结果卡因 @所有人 被拒时，降级补发不带 @ 的结果�
     assert.match(JSON.stringify(replies[0].card), /<at id=all><\/at>/);
     assert.doesNotMatch(JSON.stringify(replies[1].card), /<at id=all><\/at>/);
     assert.match(JSON.stringify(replies[1].card), /这是最新最终结果/);
+  } finally {
+    if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+    else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;
+  }
+});
+
+// AD 批量派单（含重试转成功）不得 @所有人：即使白名单命中 AD 群也强制关闭。
+function adBatchItems(batchId) {
+  return [[`${batchId}_1`, 10], [`${batchId}_2`, 11]].map(([requestId, rowIndex]) => ({
+    ...item(requestId, rowIndex),
+    business_type: 'AD',
+    target_category: 'ad',
+    date_field_id: 'J',
+    assignee_field_id: 'B',
+    project_field_id: undefined,
+    project_value: undefined,
+  }));
+}
+
+function adBatchRequest(batchId, chatId) {
+  const request = batchBody(batchId, adBatchItems(batchId));
+  request.event.context.open_chat_id = chatId;
+  return request;
+}
+
+const adBatchOptions = (store, client, chatId) => options(store, client, {
+  config: { allowedChatIds: `${chatId},oc_allowed` },
+});
+
+for (const adChatId of [AD_DISPATCH_CHAT_ID, BESS_AD_ADDITIONAL_CHAT_ID]) {
+  test(`AD 批量整批成功强制不 @所有人（白名单命中的 AD 群 ${adChatId}）`, async () => {
+    const previous = process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+    process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = adChatId;
+    try {
+      const store = new BatchStore();
+      const client = new BatchClient();
+      const batchId = `ad_batch_atall_${adChatId.slice(3, 9)}`;
+      const result = await handleDispatchEvent(
+        adBatchRequest(batchId, adChatId), adBatchOptions(store, client, adChatId),
+      );
+      await result.afterResponse();
+
+      const threadReply = client.calls.find(
+        (call) => call.kind === 'replyCard' && String(call.uuid || '').startsWith('bess-batch-result'),
+      );
+      assert.ok(threadReply, 'AD 整批成功后仍必须发送话题结果卡（仅去掉 @所有人）');
+      assert.equal(threadReply.replyInThread, true);
+      assert.match(JSON.stringify(threadReply.card), /批次状态：SUCCESS/);
+      assert.doesNotMatch(JSON.stringify(threadReply.card), /<at id=all><\/at>/);
+      assert.doesNotMatch(JSON.stringify(client.calls), /<at id=all><\/at>/);
+      const originalUpdate = client.calls.find(
+        (call) => call.kind === 'update' && JSON.stringify(call.card).includes('批次状态'),
+      );
+      assert.ok(originalUpdate, '原卡必须更新为最终状态');
+      assert.doesNotMatch(JSON.stringify(originalUpdate.card), /<at id=all><\/at>/);
+    } finally {
+      if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+      else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;
+    }
+  });
+}
+
+test('AD 批量 PARTIAL→SUCCESS 重试原地更新话题结果卡时也不 @所有人', async () => {
+  const previous = process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+  process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = AD_DISPATCH_CHAT_ID;
+  try {
+    const store = new BatchStore();
+    const client = new BatchClient({ failRow: 11 });
+    const batchId = 'ad_batch_atall_retry';
+    const request = adBatchRequest(batchId, AD_DISPATCH_CHAT_ID);
+    const dispatchOptions = adBatchOptions(store, client, AD_DISPATCH_CHAT_ID);
+
+    const first = await handleDispatchEvent(request, dispatchOptions);
+    await first.afterResponse();
+    assert.equal(store.getBatch(AD_DISPATCH_CHAT_ID, batchId).status, 'PARTIAL');
+    assert.doesNotMatch(JSON.stringify(client.calls), /<at id=all><\/at>/);
+
+    client.failRow = undefined;
+    const retry = await handleDispatchEvent(request, dispatchOptions);
+    await retry.afterResponse();
+
+    const updated = client.calls
+      .filter((call) => call.kind === 'update' && call.messageId === 'om_thread')
+      .at(-1);
+    assert.ok(updated, '重试应原地更新已持久化的话题结果卡');
+    assert.match(JSON.stringify(updated.card), /SUCCESS/);
+    assert.doesNotMatch(JSON.stringify(updated.card), /<at id=all><\/at>/);
+    assert.equal(
+      client.calls.filter((call) => call.kind === 'replyCard'
+        && String(call.uuid || '').startsWith('bess-batch-result')).length,
+      1,
+      '重试不得新增话题结果卡',
+    );
   } finally {
     if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
     else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;

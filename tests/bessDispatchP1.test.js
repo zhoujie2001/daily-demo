@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { parseRoster, resolveShuffleRoster, secureShuffle, shanghaiDay, nextShanghaiMidnight, dispatchDirection, dispatchScope, RosterValidationError } from '../lib/dispatch/roster.js';
 import { buildRosterFormCard, buildRosterProcessingCard, buildRosterCompletedCard, buildRosterRetryCard, buildDispatchResultCard } from '../lib/lark/card-renderer.js';
 import { handleDispatchEvent } from '../lib/dispatch/dispatch-service.js';
+import { AD_DISPATCH_CHAT_ID, BESS_AD_ADDITIONAL_CHAT_ID } from '../lib/dispatch/ingest.js';
 import { createMemoryBatchStore } from '../lib/dispatch/memory-batch-store.js';
 import { LarkApiError, LarkClient } from '../lib/lark/client.js';
 import { latestDailyAnchor, projectMatches, sheetDateDay } from '../lib/dispatch/sheet-anchor.js';
@@ -1307,6 +1308,89 @@ test('单条结果卡因 @所有人 被拒时，降级补发不带 @ 的结果�
     assert.equal(replies.length, 2);
     assert.match(JSON.stringify(replies[0].card), /<at id=all><\/at>/);
     assert.doesNotMatch(JSON.stringify(replies[1].card), /<at id=all><\/at>/);
+  } finally {
+    if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+    else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;
+  }
+});
+
+// AD 成功派单不 @所有人：业务已明确取消该行为，白名单命中 AD 群也必须强制关闭。
+function adSingleBody({ chatId = AD_DISPATCH_CHAT_ID, requestId = 'ad_atall_1', messageId = 'om_ad_original' } = {}) {
+  const request = body({ requestId, businessType: 'AD', targetCategory: 'ad', messageId });
+  Object.assign(request.event.action.value, {
+    sheet_id: 'adReviewSheet',
+    date_field_id: 'J', date_field_name: '日期',
+    assignee_field_id: 'B', assignee_field_name: '姓名',
+    project_field_id: undefined, project_value: undefined,
+  });
+  request.event.context.open_chat_id = chatId;
+  return request;
+}
+
+const adAtAllOptions = (store, client, chatId) => ({
+  store, client,
+  config: { allowedChatIds: `${chatId},oc_allowed` },
+  logger: { info() {} },
+  now: () => new Date('2026-08-30T01:00:00Z'),
+});
+
+for (const adChatId of [AD_DISPATCH_CHAT_ID, BESS_AD_ADDITIONAL_CHAT_ID]) {
+  test(`AD 单条派单成功强制不 @所有人（白名单命中的 AD 群 ${adChatId}）`, async () => {
+    const previous = process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+    process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = adChatId;
+    try {
+      const store = new FakeStore();
+      store.state = { roster: ['张三', '李四', '王五'] };
+      const client = new FakeClient();
+      const result = await handleDispatchEvent(
+        adSingleBody({ chatId: adChatId }), adAtAllOptions(store, client, adChatId),
+      );
+
+      assert.equal(result.body.toast.type, 'success');
+      const reply = client.calls.find(
+        (call) => call.kind === 'replyCard' && String(call.uuid || '').startsWith('bess-result'),
+      );
+      assert.ok(reply, 'AD 成功后仍必须发送话题结果卡（仅去掉 @所有人）');
+      assert.equal(reply.replyInThread, true);
+      assert.doesNotMatch(JSON.stringify(reply.card), /<at id=all><\/at>/);
+      assert.match(JSON.stringify(reply.card), /已派单/);
+      assert.doesNotMatch(JSON.stringify(client.calls), /<at id=all><\/at>/);
+    } finally {
+      if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+      else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;
+    }
+  });
+}
+
+test('AD 卡在共用群按 profile/业态识别也不 @所有人，同群千川仍保留 @所有人', async () => {
+  const previous = process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
+  process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = 'oc_allowed';
+  try {
+    const adStore = new FakeStore();
+    adStore.state = { roster: ['张三', '李四', '王五'] };
+    const adClient = new FakeClient();
+    const adResult = await handleDispatchEvent(
+      adSingleBody({ chatId: 'oc_allowed', requestId: 'ad_atall_shared' }), options(adStore, adClient),
+    );
+    assert.equal(adResult.body.toast.type, 'success');
+    const adReply = adClient.calls.find(
+      (call) => call.kind === 'replyCard' && String(call.uuid || '').startsWith('bess-result'),
+    );
+    assert.ok(adReply, 'AD 成功后仍需发送话题结果卡');
+    assert.doesNotMatch(JSON.stringify(adReply.card), /<at id=all><\/at>/);
+
+    // 对照组：同一群、同一白名单下的千川派单必须继续 @所有人。
+    const qcStore = new FakeStore();
+    qcStore.state = { roster: ['张三', '李四', '王五'] };
+    const qcClient = new FakeClient();
+    const qcResult = await handleDispatchEvent(
+      body({ shuffleRoster: false }), options(qcStore, qcClient),
+    );
+    assert.equal(qcResult.body.toast.type, 'success');
+    const qcReply = qcClient.calls.find(
+      (call) => call.kind === 'replyCard' && String(call.uuid || '').startsWith('bess-result'),
+    );
+    assert.match(JSON.stringify(qcReply.card), /<at id=all><\/at>/);
   } finally {
     if (previous === undefined) delete process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS;
     else process.env.BESS_AT_ALL_SUCCESS_CHAT_IDS = previous;
