@@ -1,15 +1,18 @@
 import { createDispatchQueueNodeHandler } from '../../lib/dispatch/queue.js';
 import { processDispatchQueueMessage } from '../../lib/dispatch/outbox-worker.js';
+import { CARD_ACTION_KIND, processCardAction } from '../../lib/dispatch/card-action-inbox.js';
 
 export function createDispatchOutboxQueueHandler({
   processMessage = processDispatchQueueMessage,
+  processAction = processCardAction,
   createHandler = createDispatchQueueNodeHandler,
 } = {}) {
   return createHandler(
     async (message, metadata) => {
       const startedAt = Date.now();
       try {
-        const result = await processMessage(message);
+        const result = message?.kind === CARD_ACTION_KIND
+          ? await processAction(message) : await processMessage(message);
         console.info(JSON.stringify({
           module: 'bess-dispatch-queue', stage: 'processed',
           queue_message_id: metadata.messageId,

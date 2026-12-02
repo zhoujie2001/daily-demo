@@ -100,7 +100,7 @@ test('名单保存与派单拆分：单条派单流程', async () => {
   assert.equal(writeCallFinal.assignee, '张三');
 });
 
-test('过期数据清理失败不应阻断名单保存', async () => {
+test('名单保存不执行过期清理，清理故障与按钮完全解耦', async () => {
   const store = createMemoryBatchStore();
   const client = new FakeClient();
   const logs = [];
@@ -117,7 +117,9 @@ test('过期数据清理失败不应阻断名单保存', async () => {
     },
     expires_at: '2026-10-23T00:00:00Z',
   });
+  let cleanups = 0;
   store.cleanupExpired = async () => {
+    cleanups++;
     const error = new Error('expired pending form is still referenced');
     error.code = 'DISPATCH_DB_ERROR';
     throw error;
@@ -144,8 +146,8 @@ test('过期数据清理失败不应阻断名单保存', async () => {
   assert.equal(result.httpStatus, 200);
   assert.equal(result.errorCode, undefined);
   assert.match(result.body.toast.content, /今日名单已保存/);
-  assert.ok(logs.some((entry) => entry.stage === 'cleanup_failed'
-    && entry.error_code === 'DISPATCH_DB_ERROR'));
+  assert.equal(cleanups, 0);
+  assert.equal(logs.some((entry) => entry.stage === 'cleanup_failed'), false);
 });
 
 test('名单保存与派单拆分：批量派单流程', async () => {

@@ -185,7 +185,16 @@ async function harness(t) {
     const result = await post(event({ action: 'bess_adjust_status', day_key: dayKey,
       business_type: 'AD', target_category: 'qianchuan_ad', dispatch_profile: 'ad' }, null, 'om_local_original'));
     assert.equal(result.status, 200);
-    assert.equal(result.body.toast.type, 'success');
+    assert.ok(['success', 'info'].includes(result.body.toast.type));
+    // A cold module load can legitimately use the deadline acknowledgement.
+    // The form and its durable context must still actually appear before use.
+    await waitFor(async () => {
+      for (const [key, value] of cards) {
+        if (!previousIds.has(key) && value?.body?.elements?.some((element) => element.tag === 'form')
+            && await memory.getPending(key)) return true;
+      }
+      return false;
+    });
     const [id, card] = [...cards].find(([key]) => !previousIds.has(key));
     const form = card.body.elements.find((e) => e.tag === 'form');
     const button = form.elements.find((e) => e.name === 'adjust_status_submit');

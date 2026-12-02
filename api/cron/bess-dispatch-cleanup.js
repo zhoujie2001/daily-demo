@@ -4,6 +4,7 @@ import { runDispatchOutbox } from '../../lib/dispatch/outbox-worker.js';
 import { runHandoffReconciliation } from '../../lib/dispatch/api/handoff-reconcile.js';
 import { runPendingWritebacks } from '../../lib/dispatch/api/writeback-retry.js';
 import { runBasePull } from '../../lib/dispatch/api/pull-base.js';
+import { recoverCardActions } from '../../lib/dispatch/card-action-inbox.js';
 
 function matches(actual, expected) {
   const a = Buffer.from(String(actual || ''));
@@ -18,6 +19,8 @@ export function createDispatchRecoveryHandler({
   recoverHandoffs = (store) => runHandoffReconciliation({ store, limit: 20 }),
   recoverOutbox = (store) => runDispatchOutbox({ store, limit: 3 }),
   recoverWritebacks = (store) => runPendingWritebacks({ store, limit: 20 }),
+  recoverActions = () => process.env.BESS_CARD_ACTION_INBOX_ENABLED === 'true'
+    ? recoverCardActions() : { ok: true, disabled: true },
   secret = process.env.CRON_SECRET,
   now = () => new Date(),
 } = {}) {
@@ -35,6 +38,7 @@ export function createDispatchRecoveryHandler({
     // independently bounded so one failure does not suppress later recovery.
     for (const [name, run] of [
       ['cleanup', () => cleanup(store, now())],
+      ['cardActions', () => recoverActions()],
       ['basePull', () => recoverBasePull(store)],
       ['handoffs', () => recoverHandoffs(store)],
       ['outbox', () => recoverOutbox(store)],

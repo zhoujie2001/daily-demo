@@ -2,8 +2,9 @@ import { createDecipheriv, createHash, timingSafeEqual } from 'node:crypto';
 import { waitUntil } from '@vercel/functions';
 import { LarkClient } from '../../lib/lark/client.js';
 import { buildDispatchFailureCard, buildRosterProcessingCard, buildRosterRetryCard } from '../../lib/lark/card-renderer.js';
-import { handleDispatchEvent } from '../../lib/dispatch/dispatch-service.js';
 import { resolveShuffleRoster } from '../../lib/dispatch/roster.js';
+import process from 'node:process';
+import { acceptCardAction, cardActionLog } from '../../lib/dispatch/card-action-inbox.js';
 
 // Feishu requires card.action.trigger callbacks to answer within ~3s; leave
 // a small safety margin. If the business flow cannot finish in time the user
@@ -138,7 +139,8 @@ export async function finalizeDelayedDispatch({ finalResult, isForm, formMessage
 async function handleCardAction(body) {
   const isForm = Boolean(body?.event?.action?.form_value);
   const formMessageId = String(body?.event?.context?.open_message_id || body?.event?.context?.message_id || '').trim();
-  const dispatchTask = handleDispatchEvent(body, {
+  // Start the deadline BEFORE loading the large business module.
+  const dispatchTask = import('../../lib/dispatch/dispatch-service.js').then(({ handleDispatchEvent }) => handleDispatchEvent(body, {
     client: larkClient,
     config: {
       featureEnabled: process.env.LARK_DISPATCH_FEATURE_ENABLED,
@@ -148,7 +150,7 @@ async function handleCardAction(body) {
       batchExecutionDeadlineMs: 240_000,
       batchItemStartReserveMs: 30_000,
     },
-  });
+  }));
   const result = await Promise.race([dispatchTask, deadline(DISPATCH_DEADLINE_MS, { isForm })]);
   if (result.errorCode === 'CALLBACK_DEADLINE') {
     // Keep the complete reliable workflow alive after the <3s acknowledgement.
@@ -176,7 +178,15 @@ function scheduleAfterResponse(task) {
   }
 }
 
-export default async function handler(req, res) {
+export async function handleCallback(req, res, { accept = acceptCardAction,
+  durableEnabled = process.env.BESS_CARD_ACTION_INBOX_ENABLED === 'true',
+  schedule = scheduleAfterResponse, logger = console, clock = Date.now } = {}) {
+  const startedAt = clock();
+  const fields = { request_id: String(req.headers?.['x-vercel-id'] || '').slice(0, 150) };
+  const stage = (name, extra = {}) => cardActionLog(name, { ...fields, duration_ms: clock() - startedAt, ...extra }, logger);
+  // Measures handler entry -> res.end, NOT platform startup or remote receipt.
+  res.once?.('finish', () => stage('response_finished', { http_status: res.statusCode }));
+  stage('handler_entered');
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Method not allowed' });
@@ -224,7 +234,25 @@ export default async function handler(req, res) {
   const appIdValid = Boolean(appId) && valuesMatch(requestAppId, appId);
 
   if (!tokenValid || !appIdValid) {
+    stage('authentication_rejected');
     return res.status(403).json({ error: 'Forbidden' });
+  }
+  fields.event_id = String(body.header?.event_id || '').slice(0, 150);
+  stage('authenticated');
+
+  if (durableEnabled) {
+    try {
+      const result = await accept(body, { schedule, logger });
+      stage('ack_ready', { action_id: result.actionId });
+      return res.status(200).json(result.body);
+    } catch (error) {
+      // Timeout may follow a committed accept. Do not fall back to synchronous
+      // business execution or claim success. Redelivery uses the same event ID.
+      stage('accept_unconfirmed', { error_code: /^CARD_ACTION_[A-Z_]+$/.test(error?.code)
+        ? error.code : 'CARD_ACTION_ACCEPT_UNCONFIRMED' });
+      return res.status(200).json({ toast: { type: 'error',
+        content: '操作受理未确认，可能仍在处理中；请先核对结果，勿连续点击或重复派单' } });
+    }
   }
 
   // Business layer: dispatch thread + card update. Business outcomes are
@@ -232,6 +260,7 @@ export default async function handler(req, res) {
   // use non-2xx so the Feishu client never shows a generic interaction error.
   try {
     const result = await handleCardAction(body);
+    stage('legacy_ack_ready', { error_code: result.errorCode || '' });
     const response = res.status(result.httpStatus || 200).json(result.body);
     if (typeof result.afterResponse === 'function') {
       scheduleAfterResponse(result.afterResponse);
@@ -242,3 +271,5 @@ export default async function handler(req, res) {
     return res.status(200).json({ toast: { type: 'error', content: '派单服务暂时不可用，请稍后重试' } });
   }
 }
+
+export default function handler(req, res) { return handleCallback(req, res); }
