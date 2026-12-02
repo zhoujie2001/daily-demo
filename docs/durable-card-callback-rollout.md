@@ -1,5 +1,23 @@
 # Durable card callback candidate — not deployed
 
+## Restricted same-database acceptance (requires named test resources)
+
+This is NOT full isolation. For the explicitly authorized two-hour maintenance window,
+set `BESS_CARD_ACTION_TEST_MODE=true` and `BESS_CARD_ACTION_TEST_POLICY` to a JSON object
+with chatIds, operatorIds, scopes, sheetTargets (sheetUrl + sheetId), a `cbtest_<run>_`
+request/batch prefix and an absolute expiresAt at most 2 hours ahead. No credentials in this JSON.
+Missing/expired/invalid policy fails closed. Non-test chat/operator is rejected before inbox admission;
+the consumer checks normalized targets and authoritative restored form context before any business RPC.
+Production scopes and historical request IDs are prohibited. Test sheet access must be independently
+verified before setting the policy; do not infer targets from a historical URL alone.
+
+The three-AD-roster status handler is explicitly prohibited in this lane because it targets fixed
+production scopes. Its live acceptance remains incomplete, not silently waived. Single/batch and
+roster-initialization tests can use explicit isolated profiles or approved test_default resources.
+Do not enable the new path globally or change old ledgers. End the window by stopping new test clicks,
+draining/reconciling inbox work and then disabling the test path under the rollback procedure below.
+No test policy or production settings have been applied by this document.
+
 Base: production/main e05abbbf62f79adbac1a2706449cedf91dfcd726.
 Scope: Vercel card actions only. No Aime Skill or card payload contract changes.
 

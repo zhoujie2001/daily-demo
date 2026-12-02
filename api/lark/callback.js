@@ -5,6 +5,7 @@ import { buildDispatchFailureCard, buildRosterProcessingCard, buildRosterRetryCa
 import { resolveShuffleRoster } from '../../lib/dispatch/roster.js';
 import process from 'node:process';
 import { acceptCardAction, cardActionLog } from '../../lib/dispatch/card-action-inbox.js';
+import { assertCardTestIdentity } from '../../lib/dispatch/card-action-test-policy.js';
 
 // Feishu requires card.action.trigger callbacks to answer within ~3s; leave
 // a small safety margin. If the business flow cannot finish in time the user
@@ -180,6 +181,8 @@ function scheduleAfterResponse(task) {
 
 export async function handleCallback(req, res, { accept = acceptCardAction,
   durableEnabled = process.env.BESS_CARD_ACTION_INBOX_ENABLED === 'true',
+  testMode = process.env.BESS_CARD_ACTION_TEST_MODE === 'true',
+  testPolicy = process.env.BESS_CARD_ACTION_TEST_POLICY,
   schedule = scheduleAfterResponse, logger = console, clock = Date.now } = {}) {
   const startedAt = clock();
   const fields = { request_id: String(req.headers?.['x-vercel-id'] || '').slice(0, 150) };
@@ -242,6 +245,7 @@ export async function handleCallback(req, res, { accept = acceptCardAction,
 
   if (durableEnabled) {
     try {
+      if (testMode) assertCardTestIdentity(body, testPolicy);
       const result = await accept(body, { schedule, logger });
       stage('ack_ready', { action_id: result.actionId });
       return res.status(200).json(result.body);
