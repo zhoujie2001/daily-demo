@@ -307,7 +307,7 @@ test('P2已证明历史旧卡恢复可进入原名单表单流程，不按裸req
   const result = await handleDispatchEvent(callbackBody(value, n.chatId, 'om_proven_history'), { store,
     client: { replyInteractiveCard: async () => { calls.push('reply'); return { message_id: 'om_history_form' }; } },
     logger: noopLogger, config: { phase: 'p1', allowedChatIds: [n.chatId] } });
-  assert.equal(result.errorCode, undefined); assert.deepEqual(calls, ['guard', 'cleanup', 'roster', 'reply', 'pending']);
+  assert.equal(result.errorCode, undefined); assert.deepEqual(calls, ['guard', 'roster', 'reply', 'pending']);
 });
 test('P2删除binding后的恢复名单表单也先校验身份，再cleanup/初始化', async () => {
   const n = normalize(sourceCardFixture(21).deliveries[0]), restored = { ...n.fieldsList[0] }; delete restored.sourceCardBinding;

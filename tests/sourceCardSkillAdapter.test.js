@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import process from 'node:process';
 import { sourceCardFixture } from './fixtures/source-card-manifest.js';
 import { normalizeBatchDispatchIngest } from '../lib/dispatch/ingest.js';
 import { sourceCardCanonicalJson, sourceCardManifestHash, validateSourceCardManifest } from '../lib/dispatch/source-card-manifest.js';
@@ -29,7 +30,9 @@ for case in json.load(sys.stdin):
         results.append({"ok": False, "error": type(error).__name__})
 print(json.dumps(results, ensure_ascii=True))
 `;
-  const result = spawnSync('python3', ['-c', `${pythonImplementation}\n${runner}`], {
+  const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const result = spawnSync(python, ['-c', `${pythonImplementation}\n${runner}`], {
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
     input: JSON.stringify(cases), encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
   });
   assert.ifError(result.error);

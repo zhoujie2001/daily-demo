@@ -8,6 +8,7 @@ import { createBasePullHandler } from '../../lib/dispatch/api/pull-base.js';
 import { createHandoffReconcileHandler } from '../../lib/dispatch/api/handoff-reconcile.js';
 import { createHandoffRecoveryHandler } from '../../lib/dispatch/api/handoff-recovery.js';
 import { createWritebackRetryHandler } from '../../lib/dispatch/api/writeback-retry.js';
+import { createCardActionRecoveryHandler } from '../../lib/dispatch/api/card-action-recover.js';
 
 const HANDLERS = Object.freeze({
   send: createDispatchSendHandler,
@@ -19,6 +20,7 @@ const HANDLERS = Object.freeze({
   'handoff-reconcile': createHandoffReconcileHandler,
   'handoff-recovery': createHandoffRecoveryHandler,
   'writeback-retry': createWritebackRetryHandler,
+  'card-action-recover': createCardActionRecoveryHandler,
   revoke: createDispatchRevokeHandler,
 });
 
